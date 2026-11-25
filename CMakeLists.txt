@@ -21,6 +21,7 @@ add_library(baremetalgpt
     src/TransformerBlock.cpp
     src/Model.cpp
     src/Tokenizer.cpp
+    src/Sampler.cpp
 )
 
 target_include_directories(baremetalgpt

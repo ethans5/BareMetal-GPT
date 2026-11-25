@@ -230,3 +230,16 @@ target_compile_definitions(test_tokenizer
 )
 
 gtest_discover_tests(test_tokenizer)
+
+# ---------- Sampler tests (Phase 5) ----------
+add_executable(test_sampler
+    test_sampler.cpp
+)
+
+target_link_libraries(test_sampler
+    PRIVATE
+        baremetalgpt
+        GTest::gtest_main
+)
+
+gtest_discover_tests(test_sampler)
