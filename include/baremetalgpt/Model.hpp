@@ -39,6 +39,8 @@
 
 namespace bmgpt {
 
+class KVCache;
+
 // ---------------------------------------------------------------------------
 // ModelConfig
 // ---------------------------------------------------------------------------
@@ -80,11 +82,12 @@ public:
     /// @brief Run a full GPT-2 forward pass and return unnormalized logits.
     ///
     /// @param input_ids  Sequence of token IDs, length T (1 ≤ T ≤ context_length).
+    /// @param kv_cache   Optional pointer to KVCache for incremental autoregressive generation.
     /// @return           Tensor of shape [T, vocab_size] — raw (pre-softmax) logits.
     /// @throws std::invalid_argument  if input_ids is empty.
     /// @throws std::out_of_range      if any token ID is out of [0, vocab_size).
-    /// @throws std::length_error      if T > context_length.
-    Tensor forward(const std::vector<int32_t>& input_ids) const;
+    /// @throws std::length_error      if total sequence length exceeds context_length.
+    Tensor forward(const std::vector<int32_t>& input_ids, KVCache* kv_cache = nullptr) const;
 
     // ── Metadata ──────────────────────────────────────────────────────────────
 

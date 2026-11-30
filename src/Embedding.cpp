@@ -62,7 +62,7 @@ Embedding::Embedding(Tensor wte, Tensor wpe)
 // forward()
 // ---------------------------------------------------------------------------
 
-Tensor Embedding::forward(const std::vector<int32_t>& input_ids) const
+Tensor Embedding::forward(const std::vector<int32_t>& input_ids, size_t start_pos) const
 {
     // ── Guard: empty sequence ──────────────────────────────────────────────
     if (input_ids.empty()) {
@@ -76,9 +76,9 @@ Tensor Embedding::forward(const std::vector<int32_t>& input_ids) const
     const size_t D       = d_model();
 
     // ── Guard: sequence too long ───────────────────────────────────────────
-    if (T > C) {
+    if (start_pos + T > C) {
         throw std::length_error(
-            "Embedding::forward: sequence length " + std::to_string(T) +
+            "Embedding::forward: sequence offset " + std::to_string(start_pos + T) +
             " exceeds context_length " + std::to_string(C));
     }
 
@@ -106,12 +106,12 @@ Tensor Embedding::forward(const std::vector<int32_t>& input_ids) const
     const float* wte_data = wte_.data();
     const float* wpe_data = wpe_.data();
 
-    // ── Elementwise sum: out[i, :] = wte[token_id, :] + wpe[i, :] ─────────
+    // ── Elementwise sum: out[i, :] = wte[token_id, :] + wpe[start_pos + i, :] ─────────
     for (size_t i = 0; i < T; ++i) {
         const size_t tok_row = static_cast<size_t>(input_ids[i]);
-        const float* tok_src = wte_data + tok_row * D;  // wte row for this token
-        const float* pos_src = wpe_data + i       * D;  // wpe row for position i
-        float*       out_row = dst        + i       * D;
+        const float* tok_src = wte_data + tok_row * D;
+        const float* pos_src = wpe_data + (start_pos + i) * D;
+        float*       out_row = dst        + i * D;
 
         for (size_t d = 0; d < D; ++d) {
             out_row[d] = tok_src[d] + pos_src[d];

@@ -2,6 +2,7 @@
 /// @brief Implementation of bmgpt::CausalSelfAttention (Phase 3 — Layers).
 
 #include "baremetalgpt/CausalSelfAttention.hpp"
+#include "baremetalgpt/KVCache.hpp"
 
 #include <cmath>
 #include <limits>
@@ -97,7 +98,7 @@ CausalSelfAttention::CausalSelfAttention(Linear c_attn, Linear c_proj, size_t n_
 // forward()
 // ---------------------------------------------------------------------------
 
-Tensor CausalSelfAttention::forward(const Tensor& x) const
+Tensor CausalSelfAttention::forward(const Tensor& x, LayerKVCache* kv_cache) const
 {
     if (x.ndim() != 2) {
         throw std::invalid_argument(
@@ -130,55 +131,125 @@ Tensor CausalSelfAttention::forward(const Tensor& x) const
 
     const float scale = 1.0f / std::sqrt(static_cast<float>(D));
 
-    std::vector<float> scores(T);
-    std::vector<float> probs(T);
+    if (kv_cache != nullptr) {
+        // ── Fast KV-Cache Path ──────────────────────────────────────────────
+        // Append newly projected keys and values to the cache
+        for (size_t t = 0; t < T; ++t) {
+            const float* k_new = qkv_data + t * qkv_stride + dm;
+            const float* v_new = qkv_data + t * qkv_stride + 2 * dm;
+            kv_cache->append(k_new, v_new, 1, dm);
+        }
 
-    for (size_t h = 0; h < H; ++h) {
-        const size_t head_offset = h * D;
+        const size_t total_len = kv_cache->seq_len();
+        const float* k_cached = kv_cache->k_data();
+        const float* v_cached = kv_cache->v_data();
 
-        for (size_t i = 0; i < T; ++i) {
-            // Q pointer for token i, head h
-            const float* qi = qkv_data + i * qkv_stride + head_offset;
+        std::vector<float> scores(total_len);
+        std::vector<float> probs(total_len);
 
-            // Scaled dot-product with causal history j in [0, i]
-            float max_score = -std::numeric_limits<float>::infinity();
+        for (size_t h = 0; h < H; ++h) {
+            const size_t head_offset = h * D;
 
-            for (size_t j = 0; j <= i; ++j) {
-                // K pointer for token j, head h (K starts at offset dm in qkv)
-                const float* kj = qkv_data + j * qkv_stride + dm + head_offset;
+            for (size_t i = 0; i < T; ++i) {
+                // Absolute sequence position for token i
+                const size_t pos = (total_len - T) + i;
+                const size_t history_len = pos + 1;
 
-                float dot = 0.0f;
+                // Q pointer for token i, head h
+                const float* qi = qkv_data + i * qkv_stride + head_offset;
+
+                // Compute scaled dot-product scores against all keys up to pos
+                float max_score = -std::numeric_limits<float>::infinity();
+
+                for (size_t j = 0; j < history_len; ++j) {
+                    const float* kj = k_cached + j * dm + head_offset;
+                    float dot = 0.0f;
+                    for (size_t d = 0; d < D; ++d) {
+                        dot += qi[d] * kj[d];
+                    }
+                    float s = dot * scale;
+                    scores[j] = s;
+                    if (s > max_score) {
+                        max_score = s;
+                    }
+                }
+
+                // Numerically stable softmax
+                float sum_exp = 0.0f;
+                for (size_t j = 0; j < history_len; ++j) {
+                    float p = std::exp(scores[j] - max_score);
+                    probs[j] = p;
+                    sum_exp += p;
+                }
+                const float inv_sum = 1.0f / sum_exp;
+                for (size_t j = 0; j < history_len; ++j) {
+                    probs[j] *= inv_sum;
+                }
+
+                // Weighted sum over cached V values
+                float* out_ih = merged_data + i * dm + head_offset;
                 for (size_t d = 0; d < D; ++d) {
-                    dot += qi[d] * kj[d];
+                    float acc = 0.0f;
+                    for (size_t j = 0; j < history_len; ++j) {
+                        const float* vj = v_cached + j * dm + head_offset;
+                        acc += probs[j] * vj[d];
+                    }
+                    out_ih[d] = acc;
                 }
-                float s = dot * scale;
-                scores[j] = s;
-                if (s > max_score) {
-                    max_score = s;
-                }
             }
+        }
+    } else {
+        // ── Standard Full-Sequence Path (no cache) ──────────────────────────
+        std::vector<float> scores(T);
+        std::vector<float> probs(T);
 
-            // Numerically stable softmax over [0, i]
-            float sum_exp = 0.0f;
-            for (size_t j = 0; j <= i; ++j) {
-                float p = std::exp(scores[j] - max_score);
-                probs[j] = p;
-                sum_exp += p;
-            }
-            const float inv_sum = 1.0f / sum_exp;
-            for (size_t j = 0; j <= i; ++j) {
-                probs[j] *= inv_sum;
-            }
+        for (size_t h = 0; h < H; ++h) {
+            const size_t head_offset = h * D;
 
-            // Weighted sum over V (V starts at offset 2 * dm in qkv)
-            float* out_ih = merged_data + i * dm + head_offset;
-            for (size_t d = 0; d < D; ++d) {
-                float acc = 0.0f;
+            for (size_t i = 0; i < T; ++i) {
+                // Q pointer for token i, head h
+                const float* qi = qkv_data + i * qkv_stride + head_offset;
+
+                // Scaled dot-product with causal history j in [0, i]
+                float max_score = -std::numeric_limits<float>::infinity();
+
                 for (size_t j = 0; j <= i; ++j) {
-                    const float* vj = qkv_data + j * qkv_stride + 2 * dm + head_offset;
-                    acc += probs[j] * vj[d];
+                    // K pointer for token j, head h (K starts at offset dm in qkv)
+                    const float* kj = qkv_data + j * qkv_stride + dm + head_offset;
+
+                    float dot = 0.0f;
+                    for (size_t d = 0; d < D; ++d) {
+                        dot += qi[d] * kj[d];
+                    }
+                    float s = dot * scale;
+                    scores[j] = s;
+                    if (s > max_score) {
+                        max_score = s;
+                    }
                 }
-                out_ih[d] = acc;
+
+                // Numerically stable softmax over [0, i]
+                float sum_exp = 0.0f;
+                for (size_t j = 0; j <= i; ++j) {
+                    float p = std::exp(scores[j] - max_score);
+                    probs[j] = p;
+                    sum_exp += p;
+                }
+                const float inv_sum = 1.0f / sum_exp;
+                for (size_t j = 0; j <= i; ++j) {
+                    probs[j] *= inv_sum;
+                }
+
+                // Weighted sum over V (V starts at offset 2 * dm in qkv)
+                float* out_ih = merged_data + i * dm + head_offset;
+                for (size_t d = 0; d < D; ++d) {
+                    float acc = 0.0f;
+                    for (size_t j = 0; j <= i; ++j) {
+                        const float* vj = qkv_data + j * qkv_stride + 2 * dm + head_offset;
+                        acc += probs[j] * vj[d];
+                    }
+                    out_ih[d] = acc;
+                }
             }
         }
     }

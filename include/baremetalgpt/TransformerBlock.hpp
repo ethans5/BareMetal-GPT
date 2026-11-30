@@ -56,13 +56,14 @@ public:
     /// @brief Apply one Transformer block to the input hidden states.
     ///
     /// Computes:
-    ///   x1 = x  + attn(ln_1(x))
+    ///   x1 = x  + attn(ln_1(x), kv_cache)
     ///   x2 = x1 + mlp(ln_2(x1))
     ///
-    /// @param x  Input tensor of shape [T, d_model].
-    /// @return   Output tensor of the same shape [T, d_model].
+    /// @param x         Input tensor of shape [T, d_model].
+    /// @param kv_cache  Optional pointer to LayerKVCache for fast autoregressive generation.
+    /// @return          Output tensor of the same shape [T, d_model].
     /// @throws std::invalid_argument if x is not 2-D or x.size(1) != d_model().
-    Tensor forward(const Tensor& x) const;
+    Tensor forward(const Tensor& x, LayerKVCache* kv_cache = nullptr) const;
 
     // ── Metadata & Sub-layers ────────────────────────────────────────────────
 

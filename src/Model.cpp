@@ -2,6 +2,7 @@
 /// @brief Implementation of bmgpt::Model — full GPT-2 forward pass (Phase 4).
 
 #include "baremetalgpt/Model.hpp"
+#include "baremetalgpt/KVCache.hpp"
 #include "baremetalgpt/matmul.hpp"
 
 #include <stdexcept>
@@ -58,14 +59,24 @@ Model::Model(const WeightLoader& loader, const ModelConfig& config)
 // forward()
 // ---------------------------------------------------------------------------
 
-Tensor Model::forward(const std::vector<int32_t>& input_ids) const
+Tensor Model::forward(const std::vector<int32_t>& input_ids, KVCache* kv_cache) const
 {
     // 1. Token + positional embeddings: [T, d_model]
-    Tensor h = embedding_.forward(input_ids);
+    const size_t start_pos = (kv_cache != nullptr) ? kv_cache->seq_len() : 0;
+    Tensor h = embedding_.forward(input_ids, start_pos);
 
     // 2. Pass through each Transformer block
-    for (const TransformerBlock& block : blocks_) {
-        h = block.forward(h);
+    if (kv_cache != nullptr) {
+        if (kv_cache->n_layers() < blocks_.size()) {
+            kv_cache->resize(blocks_.size());
+        }
+        for (size_t i = 0; i < blocks_.size(); ++i) {
+            h = blocks_[i].forward(h, &kv_cache->layer(i));
+        }
+    } else {
+        for (const TransformerBlock& block : blocks_) {
+            h = block.forward(h);
+        }
     }
 
     // 3. Final layer normalization

@@ -49,13 +49,14 @@ public:
 
     // ── Forward pass ─────────────────────────────────────────────────────────
 
-    /// @brief Compute h0 = wte[input_ids] + wpe[0..T-1].
+    /// @brief Compute h0 = wte[input_ids] + wpe[start_pos..start_pos+T-1].
     /// @param input_ids  Sequence of token IDs, length T.
+    /// @param start_pos  Starting positional index in wpe (default: 0). Used by KV-cache decoding.
     /// @return           Tensor of shape [T, d_model].
     /// @throws std::invalid_argument  if input_ids is empty.
     /// @throws std::out_of_range      if any token ID is negative or >= vocab_size.
-    /// @throws std::length_error      if T > context_length.
-    Tensor forward(const std::vector<int32_t>& input_ids) const;
+    /// @throws std::length_error      if start_pos + T > context_length.
+    Tensor forward(const std::vector<int32_t>& input_ids, size_t start_pos = 0) const;
 
     // ── Metadata & weight accessors ───────────────────────────────────────────
 

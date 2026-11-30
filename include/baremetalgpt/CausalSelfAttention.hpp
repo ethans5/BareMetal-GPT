@@ -25,6 +25,8 @@
 
 namespace bmgpt {
 
+class LayerKVCache;
+
 /// @class CausalSelfAttention
 /// @brief Multi-head causal self-attention layer.
 class CausalSelfAttention {
@@ -50,10 +52,11 @@ public:
     // ── Forward pass ────────────────────────────────────────────────
 
     /// @brief Compute causal multi-head self-attention.
-    /// @param x  Input tensor of shape [T, d_model].
-    /// @return   Output tensor of shape [T, d_model].
+    /// @param x         Input tensor of shape [T, d_model].
+    /// @param kv_cache  Optional pointer to LayerKVCache for fast autoregressive generation.
+    /// @return          Output tensor of shape [T, d_model].
     /// @throws std::invalid_argument if x is not 2-D or x.size(1) != d_model().
-    Tensor forward(const Tensor& x) const;
+    Tensor forward(const Tensor& x, LayerKVCache* kv_cache = nullptr) const;
 
     // ── Metadata & Sublayers ────────────────────────────────────────
 

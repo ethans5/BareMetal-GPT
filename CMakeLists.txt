@@ -22,6 +22,7 @@ add_library(baremetalgpt
     src/Model.cpp
     src/Tokenizer.cpp
     src/Sampler.cpp
+    src/KVCache.cpp
 )
 
 target_include_directories(baremetalgpt

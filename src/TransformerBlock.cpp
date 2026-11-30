@@ -45,7 +45,7 @@ TransformerBlock::TransformerBlock(const WeightLoader& loader,
 // forward()
 // ---------------------------------------------------------------------------
 
-Tensor TransformerBlock::forward(const Tensor& x) const
+Tensor TransformerBlock::forward(const Tensor& x, LayerKVCache* kv_cache) const
 {
     if (x.ndim() != 2) {
         throw std::invalid_argument(
@@ -63,9 +63,9 @@ Tensor TransformerBlock::forward(const Tensor& x) const
     const size_t dm = d_model();
 
     // ── Step 1: Attention residual ──────────────────────────────────────────
-    // x1 = x + attn(ln_1(x))
+    // x1 = x + attn(ln_1(x), kv_cache)
     Tensor ln1_out   = ln_1_.forward(x);
-    Tensor attn_out  = attn_.forward(ln1_out);
+    Tensor attn_out  = attn_.forward(ln1_out, kv_cache);
 
     // Residual addition (element-wise, contiguous [T, dm] tensors)
     Tensor x1({T, dm});

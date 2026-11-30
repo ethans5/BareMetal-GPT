@@ -243,3 +243,22 @@ target_link_libraries(test_sampler
 )
 
 gtest_discover_tests(test_sampler)
+
+# ---------- KV-Cache tests (Phase 5) ----------
+add_executable(test_kv_cache
+    test_kv_cache.cpp
+)
+
+target_link_libraries(test_kv_cache
+    PRIVATE
+        baremetalgpt
+        GTest::gtest_main
+)
+
+target_compile_definitions(test_kv_cache
+    PRIVATE
+        WEIGHTS_DIR=${CMAKE_SOURCE_DIR}/weights
+        DUMPS_DIR=${CMAKE_SOURCE_DIR}/reference_dumps/micro
+)
+
+gtest_discover_tests(test_kv_cache)
