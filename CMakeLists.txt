@@ -37,6 +37,22 @@ target_compile_options(baremetalgpt
         $<$<CXX_COMPILER_ID:MSVC>:/W4 /WX>
 )
 
+# ---------- Exécutable CLI interactif ----------
+add_executable(bmgpt-cli
+    src/main.cpp
+)
+
+target_link_libraries(bmgpt-cli
+    PRIVATE
+        baremetalgpt
+)
+
+target_compile_options(bmgpt-cli
+    PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4 /WX>
+)
+
 # ---------- Tests ----------
 option(BAREMETALGPT_BUILD_TESTS "Build unit tests" ON)
 

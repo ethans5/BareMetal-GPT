@@ -62,8 +62,8 @@ Both models are **structurally identical** (same pre-norm order, same GELU varia
 | **2 — Weight Loading & Ref** | Export `.safetensors`, reference dumps, C++ `WeightLoader` | ✅ Done |
 | **3 — Layers** | LayerNorm, GELU (tanh), Linear, MLP, CausalSelfAttention | ✅ Done |
 | **4 — Transformer** | Assemble full GPT-2 forward pass | ✅ Done |
-| 5 — Tokenizer & CLI | BPE tokenizer + `ChatCLI` demo + KV-Cache | ⬜ Planned |
-| 6 — Performance | Cache tiling & multithreading | ⬜ Planned |
+| **5 — Inference & CLI** | BPE tokenizer + Sampler + KV-Cache + Interactive `bmgpt-cli` | ✅ Done |
+| 6 — Performance | Cache tiling & multithreading (OpenMP, SIMD) | ⬜ Planned |
 
 ---
 
@@ -272,6 +272,55 @@ Phase 4 integrates the Phase 3 layers with token and positional embeddings to ex
 
 ---
 
+## Phase 5 — Inference, Tokenizer, KV-Cache & Interactive CLI (Completed ✅)
+
+Phase 5 transforms the forward-pass computation into a complete, standalone autoregressive text generation system running on the real GPT-2 124M model with interactive streaming.
+
+### What's implemented
+
+1. **`Tokenizer` (`include/baremetalgpt/Tokenizer.hpp`, `src/Tokenizer.cpp`)**
+   - Official GPT-2 Byte-Level Byte-Pair Encoding (BPE).
+   - **Byte-to-Unicode bijection**: invertible mapping from all 256 byte values to printable Unicode codepoints, avoiding ASCII control character collisions.
+   - **Pre-tokenization regex**: splits UTF-8 text into semantic chunks following GPT-2 patterns.
+   - **Greedy BPE ranking**: iteratively merges adjacent symbol pairs with lowest merge priority index from `merges.txt`.
+   - **100% lossless**: exact round-trip `decode(encode(text)) == text` verified across ASCII, punctuation, unicode accents, and emojis.
+   - **Validation**: 8 unit tests in `tests/test_tokenizer.cpp` including numerical conformance against reference dumps.
+
+2. **`Sampler` (`include/baremetalgpt/Sampler.hpp`, `src/Sampler.cpp`)**
+   - Token prediction policy engine operating on raw logits:
+     - **Greedy Argmax**: deterministic maximum logit selection ($T \le 0$).
+     - **Temperature scaling**: $z_i' = z_i / T$ with numerical overflow protection.
+     - **Top-K filtering**: retains top $K$ candidates and masks the rest with $-\infty$.
+     - **Top-P (Nucleus) filtering**: cumulative probability thresholding on sorted softmax distribution.
+     - **PRNG**: 64-bit Mersenne Twister (`std::mt19937_64`) with re-seeding support for reproducible generation.
+   - **Validation**: 10 unit tests in `tests/test_sampler.cpp` testing distributions, limits, and seeds.
+
+3. **`KVCache` (`include/baremetalgpt/KVCache.hpp`, `src/KVCache.cpp`)**
+   - **Algorithmic optimization**: reduces per-step decoding complexity from $O(T^2)$ to $O(T)$ by caching Key ($K$) and Value ($V$) projections across all Transformer blocks.
+   - **Memory management**: pre-allocated contiguous capacity via `reserve(context_length, d_model)` with fast `memcpy` appending.
+   - **Attention fast-path**: during token-by-token decoding, only the newly generated token is projected to $Q, K_{new}, V_{new}$, and $Q$ attends to the full cached history without needing a causal mask.
+   - **Numerical equivalence**: verified that cached autoregressive decoding matches uncached full-forward logits with $\text{max\_abs\_diff} < 10^{-5}$ and generates bit-identical token sequences.
+   - **Validation**: 5 unit tests in `tests/test_kv_cache.cpp`.
+
+4. **`bmgpt-cli` (`src/main.cpp`)**
+   - Interactive command-line executable loading the full **GPT-2 124M weights** (475 MB).
+   - **Single-shot generation mode**: `--prompt "..."` generates directly and exits.
+   - **Interactive REPL mode**: prompt loop (`>>> `) with live token streaming to stdout.
+   - **In-flight control**: Ctrl+C gracefully aborts current generation back to prompt; interactive commands (`/temp`, `/topk`, `/topp`, `/tokens`, `/cache`, `/help`, `/quit`).
+   - **Telemetry**: reports prompt/generated token counts, Time to First Token (TTFT in ms), and throughput (tokens/s).
+
+### Testing & Validation Summary (Phase 5)
+
+23 new unit tests added across 3 test suites, bringing total to **174 unit tests** powered by Google Test (**100% passing**, zero compiler warnings, `-Wall -Wextra -Wpedantic -Werror` / `/W4 /WX`):
+
+| Test Suite | File | Tests | Validated Aspects |
+|---|---|---|---|
+| `test_tokenizer` | `test_tokenizer.cpp` | 8 | 256-byte bijection, vocab/merges loading, roundtrip invariance, UTF-8 unicode handling, reference dump match. |
+| `test_sampler` | `test_sampler.cpp` | 10 | 1D/2D argmax, greedy mode, Top-K & Top-P strict masking, temperature flattening/peaking, seed reproducibility. |
+| `test_kv_cache` | `test_kv_cache.cpp` | 5 | Allocation & reset, 12-layer isolation, token-by-token vs full forward match ($\Delta < 10^{-5}$), prefill + decode match, bit-identical autoregressive generation. |
+
+---
+
 ## Setup & Development
 
 ### 1. Python Environment (Weights & Tooling)
@@ -299,14 +348,60 @@ python scripts/dump_reference.py --full    # full GPT-2 124M
 ### 2. C++ Build & Tests
 
 ```bash
-# Configure (downloads Google Test automatically via FetchContent)
-cmake -S . -B build
+# Configure build (Release mode for maximum performance)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
-# Build library + test targets
+# Build library, CLI executable and all test suites
 cmake --build build
 
-# Run all test suites
+# Run all 174 test suites
 ctest --test-dir build --output-on-failure
+```
+
+### 3. Running the Interactive CLI (`bmgpt-cli`)
+
+#### Interactive REPL mode:
+```bash
+./build/bmgpt-cli
+```
+
+```text
+======================================================================
+       BareMetal-GPT  --  Pure C++17 GPT-2 Inference Engine
+======================================================================
+[System] Loading Tokenizer...
+[System] Opening weights: ../weights/gpt2_weights.safetensors
+[System] Constructing GPT-2 Model (Layers: 12, Heads: 12, D_Model: 768, Vocab: 50257)...
+[System] Model loaded successfully in 1.45 s.
+         KV-Cache : ENABLED
+         Sampler  : Temp=0.80, Top-K=40, Top-P=0.90
+
+Interactive REPL ready! Type your prompt or /help for commands.
+Press Ctrl+C to abort current generation, or type /quit to exit.
+----------------------------------------------------------------------
+
+>>> Once upon a time,
+ in a distant land, there lived a wise king who ruled with kindness.
+
+----------------------------------------------------------------------
+[Metrics] Prompt: 5 tokens | Generated: 16 tokens
+          TTFT: 52.3 ms | Total: 0.58 s
+          Throughput: 27.6 tok/s (Decode: 28.5 tok/s) | KV-Cache: ON
+----------------------------------------------------------------------
+
+>>> /temp 0.3
+[System] Temperature set to 0.3.
+
+>>> /tokens 128
+[System] Max tokens set to 128.
+
+>>> /quit
+Goodbye!
+```
+
+#### Single-shot prompt mode:
+```bash
+./build/bmgpt-cli --prompt "The future of artificial intelligence is" --temp 0.7 --max-tokens 50
 ```
 
 ---
@@ -315,20 +410,23 @@ ctest --test-dir build --output-on-failure
 
 ```
 BareMetal-GPT/
-├── CMakeLists.txt                        # Root build — lib + strict compiler flags
+├── CMakeLists.txt                        # Root build — lib + bmgpt-cli + strict compiler flags
 ├── requirements.txt                      # Python dependencies (torch, transformers, safetensors)
 ├── include/baremetalgpt/
-│   ├── Tensor.hpp                        # Tensor class declaration
-│   ├── matmul.hpp                        # Matrix multiplication function declaration
-│   ├── WeightLoader.hpp                  # .safetensors parser declaration
-│   ├── LayerNorm.hpp                     # Layer normalization declaration
-│   ├── activations.hpp                   # GELU activation functions (scalar & tensor)
-│   ├── Linear.hpp                        # Fully-connected linear layer declaration
-│   ├── FeedForward.hpp                   # Two-layer MLP declaration
-│   ├── CausalSelfAttention.hpp           # Multi-head causal self-attention declaration
-│   ├── Embedding.hpp                     # Token + positional embedding declaration
-│   ├── TransformerBlock.hpp              # Pre-norm Transformer block declaration
-│   └── Model.hpp                         # Full GPT-2 Model + ModelConfig declaration
+│   ├── Tensor.hpp                        # Tensor class declaration (Phase 1)
+│   ├── matmul.hpp                        # Matrix multiplication function declaration (Phase 1)
+│   ├── WeightLoader.hpp                  # .safetensors parser declaration (Phase 2)
+│   ├── LayerNorm.hpp                     # Layer normalization declaration (Phase 3)
+│   ├── activations.hpp                   # GELU activation functions (scalar & tensor) (Phase 3)
+│   ├── Linear.hpp                        # Fully-connected linear layer declaration (Phase 3)
+│   ├── FeedForward.hpp                   # Two-layer MLP declaration (Phase 3)
+│   ├── CausalSelfAttention.hpp           # Multi-head causal self-attention declaration (Phases 3 & 5)
+│   ├── Embedding.hpp                     # Token + positional embedding declaration (Phases 4 & 5)
+│   ├── TransformerBlock.hpp              # Pre-norm Transformer block declaration (Phases 4 & 5)
+│   ├── Model.hpp                         # Full GPT-2 Model + ModelConfig declaration (Phases 4 & 5)
+│   ├── Tokenizer.hpp                     # Byte-Level BPE Tokenizer declaration (Phase 5)
+│   ├── Sampler.hpp                       # Sampling policies declaration (Phase 5)
+│   └── KVCache.hpp                       # KV-Cache declaration (Phase 5)
 ├── src/
 │   ├── Tensor.cpp                        # Tensor implementation (at, reshape, transpose)
 │   ├── matmul.cpp                        # matmul implementation (cache-friendly i-k-j)
@@ -336,15 +434,19 @@ BareMetal-GPT/
 │   ├── LayerNorm.cpp                     # Two-pass LayerNorm implementation
 │   ├── Linear.cpp                        # Linear layer with transposed weight & bias broadcast
 │   ├── FeedForward.cpp                   # FeedForward (c_fc -> GELU -> c_proj) implementation
-│   ├── CausalSelfAttention.cpp           # Multi-head attention with causal masking & softmax
-│   ├── Embedding.cpp                     # Token + position embedding (wte + wpe)
+│   ├── CausalSelfAttention.cpp           # Multi-head attention with causal masking & KV-Cache
+│   ├── Embedding.cpp                     # Token + position embedding (wte + wpe) with start_pos
 │   ├── TransformerBlock.cpp              # Pre-norm block: LN→Attn(res) + LN→MLP(res)
-│   └── Model.cpp                         # Full GPT-2 pipeline + weight tying
+│   ├── Model.cpp                         # Full GPT-2 pipeline + weight tying + KV-Cache
+│   ├── Tokenizer.cpp                     # BPE tokenization & detokenization
+│   ├── Sampler.cpp                       # Next-token sampling (Greedy, Temp, Top-K, Top-P)
+│   ├── KVCache.cpp                       # Contiguous KV-Cache append & reset
+│   └── main.cpp                          # Interactive CLI executable (bmgpt-cli)
 ├── scripts/
 │   ├── export_weights.py                 # Deliverable 1: export GPT-2 & micro weights to .safetensors
 │   └── dump_reference.py                 # Deliverable 2: dump all forward-pass intermediates to .npy
 ├── tests/
-│   ├── CMakeLists.txt                    # GTest v1.14.0 via FetchContent
+│   ├── CMakeLists.txt                    # GTest v1.14.0 via FetchContent (174 tests)
 │   ├── test_tensor.cpp                   # 23 unit tests for Tensor
 │   ├── test_matmul.cpp                   # 7 unit tests for matmul
 │   ├── test_weight_loader.cpp            # 14 unit tests for WeightLoader
@@ -353,9 +455,12 @@ BareMetal-GPT/
 │   ├── test_linear.cpp                   # 16 unit tests for Linear
 │   ├── test_feedforward.cpp              # 8 unit tests for FeedForward / MLP
 │   ├── test_causal_self_attention.cpp    # 11 unit tests for CausalSelfAttention
-│   ├── test_embedding.cpp               # 17 unit tests for Embedding (Phase 4)
-│   ├── test_transformer_block.cpp       # 12 unit tests for TransformerBlock (Phase 4)
-│   └── test_model.cpp                   # 12 unit tests for Model — full forward pass (Phase 4)
+│   ├── test_embedding.cpp               # 17 unit tests for Embedding
+│   ├── test_transformer_block.cpp       # 12 unit tests for TransformerBlock
+│   ├── test_model.cpp                   # 12 unit tests for Model — full forward pass
+│   ├── test_tokenizer.cpp               # 8 unit tests for Tokenizer BPE
+│   ├── test_sampler.cpp                 # 10 unit tests for Sampler
+│   └── test_kv_cache.cpp                # 5 unit tests for KV-Cache & numerical equivalence
 └── README.md                             # Project overview and documentation
 ```
 
